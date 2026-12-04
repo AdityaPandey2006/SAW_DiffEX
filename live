@@ -1,0 +1,102 @@
+The live777 repository is just a way we may be able to use to demonstrate the
+working of webrtc and eventually adding our diffex layer inplace of the webrtc
+layer for the encoding and the decoding part.
+
+Below are the run instructions to verify if you can send a video from a
+docker container running in your device to your browser.
+
+Firstly, live777 is a server that helps send videos from one user(here, the 
+docker container) to another(here, the browser). We will have to create the 
+live777 server inside our own device of course, for which we will need
+another docker container(therefore 2 containers: one for the live777 
+server and the other for the sender that will send a demo mp4 video file to
+the browser).
+
+Live777 is a server and a set of tools for moving live video from a publisher to viewers. In your project, it can carry an H.264 stream from the sender to the receiver.
+
+Video clip → encoder/publisher → Live777 server → receiver/player
+                       WHIP ────→             ────→ WHEP
+
+- WHIP is how the publisher connects. A publisher feeds already encoded video into Live777.
+- The server forwards the video. Live777’s core is an SFU, or Selective Forwarding Unit. It receives video packets from the publisher and forwards them to subscribed viewers. One publisher can serve multiple viewers.
+- WHEP is how viewers connect. A browser or another receiver subscribes to the stream and decodes the video for playback
+- The repo includes tools to test and operate that path. It has a web interface, adapters for RTP/RTSP streams, a test-pattern publisher called whipsynth, and a receiver-side probe called whepprobe that checks whether the stream can be received and decoded. Live777 README
+
+For your research, Live777 provides the transport part of SAW. The clone we inspected contains no implementation of SAW’s object segmentation, semantic frame selection, diffusion-based reconstruction, or enhancement fusion. If your sender drops frames before publishing, Live777 can forward the resulting stream, but it won’t apply SAW’s logic to choose which frames to drop or reconstruct the gaps.
+
+
+The README inside the live777 repository on github gives this docker command for the quick
+start: docker run -d --name live777 --rm --network host ghcr.io/binbat/live777-all:latest
+docker exec live777 smoke-test. but the problem with this was that we did not have access to
+the ghcr.io/binbat/live777-all:latest docker image. If we did, then running the command 
+would have done the following: docker run would start the server in the background. 
+docker exec live777 smoke-test would then run the automated check inside that 
+already-running container. The check would finish on its own, and the server would keep running.
+Basically, the sender would iself send some kind of dummy video over the network and live777 
+would send it futhur answering the question: “Can Live777 send and receive a test stream?”
+
+Since that was not possible, we manually ran 2 containers using the iages that were available
+to us:
+
+Step 1:
+docker run -d --name live777 --rm --network host \
+  ghcr.io/binbat/live777-server:sha-0b35a9f
+
+The difference is what’s bundled inside the image.
+
+- live777-all:latest is the all-in-one image described in the cloned README. It bundles the 
+Live777 server, FFmpeg, tools that publish and receive video, and a smoke-test command. 
+Your Docker registry request for that image was denied, so it never started. 
+Live777 Quick Start
+- live777-server:sha-0b35a9f is the server image. It hosts the web interface and forwards 
+streams. For the demo, we’ll run FFmpeg separately to send your clip. The sha-0b35a9f tag 
+pins a specific build, while latest can move to a newer build. Live777 server package
+
+Basically, Step 1 is is just manually running the docker container of the live777 server.
+Opening http://localhost:7777/ inside the server shows the live777 server dashboard. 
+It initally shows 0 streams as the sender has not yet been created and hence live777 is not
+sending anything to the browser.
+
+
+
+Step 2:
+
+put a small demo.mp4(maybe 10sec) video inside the folder where you ran the step1 command.
+
+Then run the command:
+docker run --rm --network host \
+  -v "$PWD/demo.mp4:/demo.mp4:ro" \
+  ghcr.io/binbat/ffmpeg:latest \
+  ffmpeg -re -stream_loop -1 -i /demo.mp4 \
+  -map 0:v:0 -an -c:v libx264 -pix_fmt yuv420p \
+  -preset ultrafast -tune zerolatency -g 30 \
+  -f whip http://127.0.0.1:7777/whip/demo
+
+- docker run creates and starts a new container. This one stays attached to your terminal so you can see FFmpeg’s progress.
+- --rm removes the FFmpeg container when it exits. Your MP4 stays on your laptop.
+- --network host lets FFmpeg use your Linux laptop’s network directly. That makes 127.0.0.1:7777 point to the Live777 server listening on your laptop.
+- -v "$PWD/demo.mp4:/demo.mp4:ro" makes your local MP4 available inside the container. $PWD/demo.mp4 is the file in your current directory, /demo.mp4 is the path FFmpeg sees inside the container, and ro means read-only.
+- ghcr.io/binbat/ffmpeg:latest is the image containing FFmpeg. Docker downloads it if it’s missing locally. Everything after the image name is the command run inside the container.
+
+### FFmpeg reads and encodes the clip
+
+- ffmpeg starts the video tool.
+- -re reads the file at its normal playback speed. A 10-second clip takes about 10 seconds to send.
+- -stream_loop -1 repeats the clip indefinitely so the stream stays up while you connect.
+- -i /demo.mp4 selects the input file using its path inside the container.
+- -map 0:v:0 picks the first video track from the first input file. FFmpeg counts from zero.
+- -an disables audio in the output.
+- -c:v libx264 encodes the video as H.264 using the libx264 encoder.
+- -pix_fmt yuv420p uses a pixel format widely supported by browsers and video decoders.
+- -preset ultrafast prioritizes encoding speed. It can use more bandwidth than slower presets at similar quality.
+- -tune zerolatency reduces buffering inside the encoder so frames can be sent sooner.
+- -g 30 sets a maximum of 30 frames between keyframes. At 30 frames per second, that’s about one second. A keyframe gives a viewer a point where it can start decoding.
+
+### FFmpeg sends the stream to Live777
+
+- -f whip tells FFmpeg to publish using WHIP, the WebRTC publishing protocol.
+- http://127.0.0.1:7777/whip/demo is the destination. 127.0.0.1 means your laptop, 7777 is Live777’s port, /whip/ is the publishing route, and demo is the stream name you’ll see in the dashboard.
+
+basically the sender docker container sends the demo video to local host, using its ip.
+Reloading the localhost:7777 in your browser will now show that there is a stream 
+available. clicking on the preview  will make it visible for you.
